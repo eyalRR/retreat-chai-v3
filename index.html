@@ -1040,23 +1040,60 @@
         };
         window.RETREAT_STATE = STATE;
 
-        // ==================== 1. STUDIO PROCEDURAL AUDIO ENGINE (Stereo Web Audio API) ====================
+        // ==================== 1. STUDIO PROCEDURAL AUDIO ENGINE (Calibrated Stereo Web Audio API) ====================
         const AudioEngine = (() => {
             let ctx = null;
             let masterGain = null;
-            let masterLimiter = null;
             let analyser = null;
+            let ambientDuckBus = null;
+            let foleyBus = null;
             let mixBus = null;
             let reverbSend = null;
+            let foleyReverbSend = null;
             let padFilter = null;
             let windGain = null;
             let hearthGain = null;
-            let digitalHumGain = null;
+            let crackleGateGain = null;
             let cracklePool = [];
             let schedulerTimer = null;
             let nextCrackleTime = 0;
             let narrativeRaf = null;
             let isInit = false;
+
+            const TARGET_MASTER_GAIN = 0.46;
+
+            // Smooth half-cosine S-curve fade (eliminates exponential-ramp startup shock)
+            const createSmoothCurve = (fromVal, toVal, steps = 96, power = 1.35) => {
+                const curve = new Float32Array(steps);
+                for (let i = 0; i < steps; i++) {
+                    const u = i / (steps - 1);
+                    const s = 0.5 - 0.5 * Math.cos(Math.PI * u);
+                    const eased = fromVal < toVal ? Math.pow(s, power) : 1 - Math.pow(1 - s, power);
+                    curve[i] = fromVal + (toVal - fromVal) * eased;
+                }
+                return curve;
+            };
+
+            // Transparent analog soft-clip safety ceiling (0.0 dB makeup gain, linear below -4 dBFS)
+            const createSafetyClipper = (audioCtx) => {
+                const shaper = audioCtx.createWaveShaper();
+                const n = 2048;
+                const curve = new Float32Array(n);
+                const knee = 0.72;
+                for (let i = 0; i < n; i++) {
+                    const x = (i * 2) / (n - 1) - 1;
+                    const ax = Math.abs(x);
+                    if (ax <= knee) {
+                        curve[i] = x;
+                    } else {
+                        const excess = (ax - knee) / (1 - knee);
+                        curve[i] = Math.sign(x) * (knee + (1 - knee) * Math.tanh(excess * 1.4));
+                    }
+                }
+                shaper.curve = curve;
+                shaper.oversample = '2x';
+                return shaper;
+            };
 
             // Build a 2.4s procedural stereo Convolution Reverb IR (warm timber cabin / mountain valley)
             const createReverbIR = (audioCtx, duration = 2.4, decay = 2.9) => {
@@ -1075,16 +1112,16 @@
                         const t = (i - preDelay) / (length - preDelay);
                         const env = Math.pow(1 - t, decay);
                         // Progressive HF damping so tail feels like wood & pine air, not bright static
-                        const damp = 0.16 + 0.55 * (1 - t);
+                        const damp = 0.14 + 0.50 * (1 - t);
                         const white = Math.random() * 2 - 1;
                         lp = lp + damp * (white - lp);
-                        data[i] = lp * env * 0.65;
+                        data[i] = lp * env * 0.62;
                     }
                 }
                 return ir;
             };
 
-            // Build a 14s seamless stereo uncorrelated Paul Kellet Pink Noise buffer (normalized headroom, zero loop seam)
+            // Build a 14s seamless stereo uncorrelated Paul Kellet Pink Noise buffer (zero loop seam)
             const createStereoPinkBuffer = (audioCtx, seconds = 14) => {
                 const sr = audioCtx.sampleRate;
                 const len = Math.floor(sr * seconds);
@@ -1102,7 +1139,7 @@
                         b3 = 0.86650 * b3 + white * 0.3104856;
                         b4 = 0.55000 * b4 + white * 0.5329522;
                         b5 = -0.7616 * b5 - white * 0.0168980;
-                        raw[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.24;
+                        raw[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.22;
                         b6 = white * 0.115926;
                     }
                     const out = buf.getChannelData(ch);
@@ -1120,20 +1157,19 @@
                 return buf;
             };
 
-            // Pre-allocate 12 crisp, punchy dry wood crackle/snap buffers (zero GC churn)
+            // Pre-allocate 12 crisp, natural dry wood crackle/snap buffers (zero GC churn)
             const createCracklePool = (audioCtx) => {
                 const pool = [];
                 for (let k = 0; k < 12; k++) {
-                    const dur = 0.014 + (k / 12) * 0.026;
+                    const dur = 0.012 + (k / 12) * 0.024;
                     const len = Math.max(128, Math.floor(audioCtx.sampleRate * dur));
                     const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
                     const ch = buf.getChannelData(0);
-                    const decayFactor = 0.24 + (k % 3) * 0.09;
+                    const decayFactor = 0.22 + (k % 3) * 0.08;
                     for (let i = 0; i < len; i++) {
-                        // Sharp woody snap impulse in first few samples + noisy splinter decay
                         const attack = i < 6 ? (i + 1) / 6 : 1;
                         const env = attack * Math.exp(-i / (len * decayFactor));
-                        const snap = i < 18 ? (Math.random() * 2 - 1) * 1.35 : (Math.random() * 2 - 1);
+                        const snap = i < 16 ? (Math.random() * 2 - 1) * 1.25 : (Math.random() * 2 - 1);
                         ch[i] = Math.max(-1, Math.min(1, snap * env));
                     }
                     pool.push(buf);
@@ -1156,65 +1192,74 @@
                 if (!AudioCtx) return;
                 ctx = new AudioCtx();
 
-                // Master Bus: mixBus -> dry + convolution reverb -> DynamicsCompressor Limiter -> masterGain -> 1024-FFT Analyser -> destination
-                mixBus = ctx.createGain();
-                mixBus.gain.value = 1.0;
+                // Master Bus:
+                //   ambientDuckBus -> mixBus (+ reverbSend)
+                //   foleyBus       -> mixBus (+ foleyReverbSend)  [bypasses ducking!]
+                //   mixBus + convolver -> safetyClipper (0 dB makeup) -> masterGain -> 1024-FFT Analyser -> destination
+                ambientDuckBus = ctx.createGain();
+                ambientDuckBus.gain.value = 1.0;
 
-                const dryBus = ctx.createGain();
-                dryBus.gain.value = 0.92;
+                foleyBus = ctx.createGain();
+                foleyBus.gain.value = 0.86;
+
+                mixBus = ctx.createGain();
+                mixBus.gain.value = 0.94;
 
                 reverbSend = ctx.createGain();
-                reverbSend.gain.value = 0.36;
+                reverbSend.gain.value = 0.30;
+
+                foleyReverbSend = ctx.createGain();
+                foleyReverbSend.gain.value = 0.52;
 
                 const convolver = ctx.createConvolver();
                 convolver.buffer = createReverbIR(ctx, 2.4, 2.9);
 
-                masterLimiter = ctx.createDynamicsCompressor();
-                masterLimiter.threshold.value = -14;
-                masterLimiter.knee.value = 18;
-                masterLimiter.ratio.value = 6;
-                masterLimiter.attack.value = 0.004;
-                masterLimiter.release.value = 0.18;
+                const safetyClipper = createSafetyClipper(ctx);
 
                 masterGain = ctx.createGain();
-                masterGain.gain.setValueAtTime(0.0001, ctx.currentTime);
+                masterGain.gain.setValueAtTime(0.0, ctx.currentTime);
 
                 analyser = ctx.createAnalyser();
                 analyser.fftSize = 1024;
                 analyser.smoothingTimeConstant = 0.8;
 
-                mixBus.connect(dryBus);
-                dryBus.connect(masterLimiter);
+                ambientDuckBus.connect(mixBus);
+                ambientDuckBus.connect(reverbSend);
+                foleyBus.connect(mixBus);
+                foleyBus.connect(foleyReverbSend);
+
                 reverbSend.connect(convolver);
-                convolver.connect(masterLimiter);
-                masterLimiter.connect(masterGain);
+                foleyReverbSend.connect(convolver);
+
+                mixBus.connect(safetyClipper);
+                convolver.connect(safetyClipper);
+                safetyClipper.connect(masterGain);
                 masterGain.connect(analyser);
                 analyser.connect(ctx.destination);
 
-                // Layer 1: Subtle Warm Stereo Cushion Pad (sits gently underneath the wind & campfire)
+                // Layer 1: Warm Velvety Stereo Cushion Pad (sits softly under wind & campfire)
                 padFilter = ctx.createBiquadFilter();
                 padFilter.type = 'lowpass';
-                padFilter.frequency.value = 280;
-                padFilter.Q.value = 0.9;
+                padFilter.frequency.value = 290;
+                padFilter.Q.value = 0.85;
 
                 const padLfo = ctx.createOscillator();
                 const padLfoGain = ctx.createGain();
                 padLfo.frequency.value = 0.055;
-                padLfoGain.gain.value = 90;
+                padLfoGain.gain.value = 80;
                 padLfo.connect(padLfoGain);
                 padLfoGain.connect(padFilter.frequency);
                 padLfo.start();
 
                 const padGain = ctx.createGain();
-                padGain.gain.value = 0.026;
+                padGain.gain.value = 0.028;
                 padFilter.connect(padGain);
-                padGain.connect(mixBus);
-                padGain.connect(reverbSend);
+                padGain.connect(ambientDuckBus);
 
                 const padVoices = [
                     { freq: 73.42, type: 'sine', detune: -4.0, pan: -0.35, gain: 0.9 },     // D2
-                    { freq: 110.0, type: 'sine', detune: 3.5, pan: 0.35, gain: 0.75 },      // A2
-                    { freq: 185.0, type: 'sine', detune: -3.0, pan: -0.2, gain: 0.45 }      // F#3
+                    { freq: 110.0, type: 'sine', detune: 3.5, pan: 0.35, gain: 0.78 },      // A2
+                    { freq: 185.0, type: 'sine', detune: -3.0, pan: -0.2, gain: 0.48 }      // F#3
                 ];
                 padVoices.forEach((v) => {
                     const osc = ctx.createOscillator();
@@ -1230,7 +1275,7 @@
                     osc.start();
                 });
 
-                // Layer 2: Expressive Stereo Mountain Wind (swelling gusts + pine needle rustle)
+                // Layer 2: Serene Stereo Carpathian Breeze (warm, wide gusts with zero harsh 2-6 kHz hiss)
                 const stereoPink = createStereoPinkBuffer(ctx, 14);
                 const windSrc = ctx.createBufferSource();
                 windSrc.buffer = stereoPink;
@@ -1241,103 +1286,93 @@
 
                 const bpL = ctx.createBiquadFilter();
                 bpL.type = 'bandpass';
-                bpL.frequency.value = 380;
-                bpL.Q.value = 1.65;
+                bpL.frequency.value = 265;
+                bpL.Q.value = 1.9;
 
                 const bpR = ctx.createBiquadFilter();
                 bpR.type = 'bandpass';
-                bpR.frequency.value = 540;
-                bpR.Q.value = 1.85;
+                bpR.frequency.value = 390;
+                bpR.Q.value = 2.1;
 
-                // Gust pitch/timbre drift LFOs
+                // Gentle low-pass shelf on wind so 2-6 kHz stays spotless for delicate wood crackles
+                const windSilkLp = ctx.createBiquadFilter();
+                windSilkLp.type = 'lowpass';
+                windSilkLp.frequency.value = 1150;
+                windSilkLp.Q.value = 0.7;
+
                 const windLfoL = ctx.createOscillator();
                 const windLfoLG = ctx.createGain();
-                windLfoL.frequency.value = 0.095;
-                windLfoLG.gain.value = 210;
+                windLfoL.frequency.value = 0.085;
+                windLfoLG.gain.value = 120;
                 windLfoL.connect(windLfoLG);
                 windLfoLG.connect(bpL.frequency);
                 windLfoL.start();
 
                 const windLfoR = ctx.createOscillator();
                 const windLfoRG = ctx.createGain();
-                windLfoR.frequency.value = 0.068;
-                windLfoRG.gain.value = 260;
+                windLfoR.frequency.value = 0.062;
+                windLfoRG.gain.value = 150;
                 windLfoR.connect(windLfoRG);
                 windLfoRG.connect(bpR.frequency);
                 windLfoR.start();
 
-                // Gust volume swell LFOs (real mountain wind rises and falls in waves)
                 const gustAmpL = ctx.createGain();
-                gustAmpL.gain.value = 0.72;
+                gustAmpL.gain.value = 0.56;
                 const gustLfoL = ctx.createOscillator();
                 const gustLfoLG = ctx.createGain();
-                gustLfoL.frequency.value = 0.11;
-                gustLfoLG.gain.value = 0.42;
+                gustLfoL.frequency.value = 0.095;
+                gustLfoLG.gain.value = 0.34;
                 gustLfoL.connect(gustLfoLG);
                 gustLfoLG.connect(gustAmpL.gain);
                 gustLfoL.start();
 
                 const gustAmpR = ctx.createGain();
-                gustAmpR.gain.value = 0.68;
+                gustAmpR.gain.value = 0.52;
                 const gustLfoR = ctx.createOscillator();
                 const gustLfoRG = ctx.createGain();
-                gustLfoR.frequency.value = 0.078;
-                gustLfoRG.gain.value = 0.42;
+                gustLfoR.frequency.value = 0.072;
+                gustLfoRG.gain.value = 0.34;
                 gustLfoR.connect(gustLfoRG);
                 gustLfoRG.connect(gustAmpR.gain);
                 gustLfoR.start();
 
-                // Forest pine-needle high rustle (stereo shimmer)
+                // Whisper-soft pine needle breath (dramatically tamed so it never masks crackles)
                 const pineAirL = ctx.createBiquadFilter();
                 pineAirL.type = 'bandpass';
-                pineAirL.frequency.value = 1950;
-                pineAirL.Q.value = 0.9;
-                const pineAirR = ctx.createBiquadFilter();
-                pineAirR.type = 'bandpass';
-                pineAirR.frequency.value = 2450;
-                pineAirR.Q.value = 0.9;
+                pineAirL.frequency.value = 1650;
+                pineAirL.Q.value = 1.4;
                 const pineGain = ctx.createGain();
-                pineGain.gain.value = 0.16;
+                pineGain.gain.value = 0.022;
 
                 const panL = createPanner(ctx, -0.68);
                 const panR = createPanner(ctx, 0.68);
 
                 windGain = ctx.createGain();
-                windGain.gain.value = 0.56;
+                windGain.gain.value = 0.36;
 
                 splitter.connect(bpL, 0);
                 splitter.connect(bpR, 1);
                 splitter.connect(pineAirL, 0);
-                splitter.connect(pineAirR, 1);
 
                 bpL.connect(gustAmpL);
                 gustAmpL.connect(panL);
                 bpR.connect(gustAmpR);
                 gustAmpR.connect(panR);
-                panL.connect(windGain);
-                panR.connect(windGain);
+                panL.connect(windSilkLp);
+                panR.connect(windSilkLp);
+                windSilkLp.connect(windGain);
 
                 pineAirL.connect(pineGain);
-                pineAirR.connect(pineGain);
                 pineGain.connect(windGain);
-
-                windGain.connect(mixBus);
-                const windRev = ctx.createGain();
-                windRev.gain.value = 0.34;
-                windGain.connect(windRev);
-                windRev.connect(reverbSend);
+                windGain.connect(ambientDuckBus);
                 windSrc.start();
 
-                // Layer 3: Living Campfire (Continuous Flickering Flame Rumble + Crisp Stereo Wood Crackles)
+                // Layer 3: Cozy Hearth Campfire (Warm Low Ember Glow + Clear Delicate Wood Crackles)
                 hearthGain = ctx.createGain();
-                hearthGain.gain.value = 0.95;
-                hearthGain.connect(mixBus);
-                const hearthRev = ctx.createGain();
-                hearthRev.gain.value = 0.24;
-                hearthGain.connect(hearthRev);
-                hearthRev.connect(reverbSend);
+                hearthGain.gain.value = 0.78;
+                hearthGain.connect(ambientDuckBus);
 
-                // 3a. Continuous warm flame roar/rumble (flickering low-mid noise)
+                // 3a. Soft flickering ember rumble (125 Hz low warmth, never roaring)
                 const flameSrc = ctx.createBufferSource();
                 flameSrc.buffer = stereoPink;
                 flameSrc.loop = true;
@@ -1345,122 +1380,119 @@
 
                 const flameFilter = ctx.createBiquadFilter();
                 flameFilter.type = 'bandpass';
-                flameFilter.frequency.value = 165;
-                flameFilter.Q.value = 0.85;
+                flameFilter.frequency.value = 125;
+                flameFilter.Q.value = 1.05;
 
                 const flameFlickerGain = ctx.createGain();
-                flameFlickerGain.gain.value = 0.42;
+                flameFlickerGain.gain.value = 0.22;
 
-                // Dual irregular flicker LFOs mimic dancing flames
                 const flicker1 = ctx.createOscillator();
                 const flicker1G = ctx.createGain();
-                flicker1.frequency.value = 2.6;
-                flicker1G.gain.value = 0.14;
+                flicker1.frequency.value = 2.4;
+                flicker1G.gain.value = 0.055;
                 flicker1.connect(flicker1G);
                 flicker1G.connect(flameFlickerGain.gain);
                 flicker1.start();
 
                 const flicker2 = ctx.createOscillator();
                 const flicker2G = ctx.createGain();
-                flicker2.frequency.value = 4.1;
-                flicker2G.gain.value = 0.09;
+                flicker2.frequency.value = 3.9;
+                flicker2G.gain.value = 0.035;
                 flicker2.connect(flicker2G);
                 flicker2G.connect(flameFlickerGain.gain);
                 flicker2.start();
 
-                const flamePan = createPanner(ctx, 0.32);
+                const flamePan = createPanner(ctx, 0.30);
                 flameSrc.connect(flameFilter);
                 flameFilter.connect(flameFlickerGain);
                 flameFlickerGain.connect(flamePan);
                 flamePan.connect(hearthGain);
                 flameSrc.start();
 
-                // 3b. Pre-allocated dry wood crackle pool
+                // 3b. Dedicated crackle sub-bus that softly opens after startup fade (no early startle pops)
+                crackleGateGain = ctx.createGain();
+                crackleGateGain.gain.setValueAtTime(0.0, ctx.currentTime);
+                crackleGateGain.connect(hearthGain);
+
                 cracklePool = createCracklePool(ctx);
-
-                // Keep digitalHumGain dummy node at zero (eliminates distracting electrical buzz)
-                digitalHumGain = ctx.createGain();
-                digitalHumGain.gain.value = 0.0001;
-
                 isInit = true;
             };
 
-            // Precise Web Audio lookahead scheduler for unmistakable spatialized campfire crackles & clusters
+            // Precise Web Audio lookahead scheduler for clear, delicate campfire crackles
             const triggerSinglePop = (atTime, intensity = 1.0) => {
-                if (!ctx || !hearthGain || !cracklePool.length) return;
+                if (!ctx || !crackleGateGain || !cracklePool.length) return;
                 const buf = cracklePool[Math.floor(Math.random() * cracklePool.length)];
                 const src = ctx.createBufferSource();
                 src.buffer = buf;
 
                 const bp = ctx.createBiquadFilter();
                 bp.type = 'bandpass';
-                const isBrightSnap = Math.random() > 0.28;
+                const isBrightSnap = Math.random() > 0.32;
                 bp.frequency.value = isBrightSnap
-                    ? 2400 + Math.random() * 3200
-                    : 850 + Math.random() * 850;
-                bp.Q.value = isBrightSnap ? 1.85 : 1.5;
+                    ? 1900 + Math.random() * 2600
+                    : 800 + Math.random() * 750;
+                bp.Q.value = isBrightSnap ? 1.65 : 1.4;
 
                 const g = ctx.createGain();
-                const peak = ((isBrightSnap ? 0.32 : 0.26) + Math.random() * 0.24) * intensity;
+                const peak = ((isBrightSnap ? 0.34 : 0.28) + Math.random() * 0.22) * intensity;
                 g.gain.setValueAtTime(peak, atTime);
                 g.gain.exponentialRampToValueAtTime(0.0001, atTime + buf.duration);
 
-                const pan = createPanner(ctx, 0.32 + (Math.random() - 0.5) * 0.36);
+                const pan = createPanner(ctx, 0.34 + (Math.random() - 0.5) * 0.34);
                 src.connect(bp);
                 bp.connect(g);
                 g.connect(pan);
-                pan.connect(hearthGain);
+                pan.connect(crackleGateGain);
                 src.start(atTime);
             };
 
             const scheduleFireGrain = (atTime) => {
-                if (!ctx || !hearthGain || !cracklePool.length) return;
-                // Primary crisp wood snap
+                if (!ctx || !crackleGateGain || !cracklePool.length) return;
                 triggerSinglePop(atTime, 1.0);
 
-                // 42% chance of a natural double/triple crackle cluster (authentic dry pine burning)
-                if (Math.random() < 0.42) {
-                    triggerSinglePop(atTime + 0.025 + Math.random() * 0.055, 0.72);
-                    if (Math.random() < 0.45) {
-                        triggerSinglePop(atTime + 0.08 + Math.random() * 0.07, 0.55);
+                // 38% natural double/triple dry-pine crackle cluster
+                if (Math.random() < 0.38) {
+                    triggerSinglePop(atTime + 0.028 + Math.random() * 0.06, 0.68);
+                    if (Math.random() < 0.40) {
+                        triggerSinglePop(atTime + 0.085 + Math.random() * 0.075, 0.48);
                     }
                 }
 
-                // Occasional deep warm hearth log shift / ember thump
-                if (Math.random() < 0.18) {
+                // Occasional gentle warm hearth log shift
+                if (Math.random() < 0.14) {
                     const thump = ctx.createOscillator();
                     const tg = ctx.createGain();
                     thump.type = 'sine';
-                    thump.frequency.setValueAtTime(86, atTime);
-                    thump.frequency.exponentialRampToValueAtTime(34, atTime + 0.16);
-                    tg.gain.setValueAtTime(0.22, atTime);
-                    tg.gain.exponentialRampToValueAtTime(0.0001, atTime + 0.19);
+                    thump.frequency.setValueAtTime(82, atTime);
+                    thump.frequency.exponentialRampToValueAtTime(34, atTime + 0.15);
+                    tg.gain.setValueAtTime(0.14, atTime);
+                    tg.gain.exponentialRampToValueAtTime(0.0001, atTime + 0.18);
                     const tPan = createPanner(ctx, 0.26);
                     thump.connect(tg);
                     tg.connect(tPan);
-                    tPan.connect(hearthGain);
+                    tPan.connect(crackleGateGain);
                     thump.start(atTime);
-                    thump.stop(atTime + 0.2);
+                    thump.stop(atTime + 0.19);
                 }
             };
 
             const startScheduler = () => {
                 if (schedulerTimer) clearInterval(schedulerTimer);
                 if (!ctx) return;
-                nextCrackleTime = ctx.currentTime + 0.08;
+                // Wait 1.6s before first crackle so initial fade-in is pure velvet breeze
+                nextCrackleTime = ctx.currentTime + 1.6;
                 schedulerTimer = setInterval(() => {
                     if (!STATE.audioEnabled || !ctx) return;
                     const lookahead = ctx.currentTime + 0.25;
                     while (nextCrackleTime < lookahead) {
                         scheduleFireGrain(nextCrackleTime);
-                        // Livelier campfire crackles deeper down the page or when vault is locked
-                        const pace = STATE.isBoxLocked || STATE.scrollProgress > 0.55 ? 0.78 : 1.0;
-                        nextCrackleTime += (0.11 + Math.random() * 0.48) * pace;
+                        const pace = STATE.isBoxLocked || STATE.scrollProgress > 0.55 ? 0.85 : 1.05;
+                        nextCrackleTime += (0.16 + Math.random() * 0.58) * pace;
                     }
                 }, 100);
             };
 
-            // Continuous narrative modulation loop synced to scrollProgress & isBoxLocked
+            // Continuous narrative modulation synced to scrollProgress & isBoxLocked
             const updateNarrativeMix = () => {
                 if (!STATE.audioEnabled || !ctx) {
                     narrativeRaf = null;
@@ -1470,16 +1502,13 @@
                 const p = STATE.scrollProgress || 0;
                 const locked = Boolean(STATE.isBoxLocked);
 
-                // Hearth campfire grows warmer & closer deeper in the page and when vault locks
-                const targetHearth = locked ? 1.15 : 0.85 + Math.min(1, p * 1.15) * 0.35;
-                hearthGain.gain.setTargetAtTime(targetHearth, now, 0.4);
+                const targetHearth = locked ? 0.92 : 0.70 + Math.min(1, p * 1.1) * 0.28;
+                hearthGain.gain.setTargetAtTime(targetHearth, now, 0.45);
 
-                // Subtle pad cushion opens gently in deep Carpathians stillness
-                const targetPadCutoff = locked ? 340 : 250 + p * 90;
+                const targetPadCutoff = locked ? 340 : 265 + p * 85;
                 padFilter.frequency.setTargetAtTime(targetPadCutoff, now, 0.6);
 
-                // Mountain wind swells prominently near the peaks (top) and settles gently by the fire (bottom)
-                const targetWind = locked ? 0.46 : 0.62 - p * 0.14;
+                const targetWind = locked ? 0.30 : 0.38 - p * 0.08;
                 windGain.gain.setTargetAtTime(targetWind, now, 0.5);
 
                 narrativeRaf = requestAnimationFrame(updateNarrativeMix);
@@ -1492,9 +1521,22 @@
                         init();
                         if (!ctx) return;
                         if (ctx.state === 'suspended') ctx.resume();
-                        masterGain.gain.cancelScheduledValues(ctx.currentTime);
-                        masterGain.gain.setValueAtTime(Math.max(0.0001, masterGain.gain.value), ctx.currentTime);
-                        masterGain.gain.exponentialRampToValueAtTime(0.62, ctx.currentTime + 1.2);
+                        const now = ctx.currentTime;
+                        const curMaster = masterGain.gain.value;
+                        masterGain.gain.cancelScheduledValues(now);
+                        masterGain.gain.setValueAtTime(curMaster, now);
+                        // Silky 3.2-second S-curve fade-in (zero startle jump)
+                        masterGain.gain.setValueCurveAtTime(
+                            createSmoothCurve(curMaster, TARGET_MASTER_GAIN, 96, 1.35),
+                            now,
+                            3.2
+                        );
+                        // Gently open campfire crackles between 1.6s and 3.4s
+                        crackleGateGain.gain.cancelScheduledValues(now);
+                        crackleGateGain.gain.setValueAtTime(0.0, now);
+                        crackleGateGain.gain.setValueAtTime(0.0, now + 1.55);
+                        crackleGateGain.gain.linearRampToValueAtTime(1.0, now + 3.4);
+
                         startScheduler();
                         if (!narrativeRaf) narrativeRaf = requestAnimationFrame(updateNarrativeMix);
                     } else if (ctx && masterGain) {
@@ -1506,72 +1548,89 @@
                             cancelAnimationFrame(narrativeRaf);
                             narrativeRaf = null;
                         }
-                        masterGain.gain.cancelScheduledValues(ctx.currentTime);
-                        masterGain.gain.setValueAtTime(Math.max(0.0001, masterGain.gain.value), ctx.currentTime);
-                        masterGain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 1.1);
+                        const now = ctx.currentTime;
+                        const curMaster = masterGain.gain.value;
+                        masterGain.gain.cancelScheduledValues(now);
+                        masterGain.gain.setValueAtTime(curMaster, now);
+                        masterGain.gain.setValueCurveAtTime(
+                            createSmoothCurve(curMaster, 0.0, 64, 1.2),
+                            now,
+                            1.2
+                        );
                     }
                 } catch (e) {}
             };
 
-            // Rich multi-layered Brass Vault Foley: mechanical wooden/brass thud + clasp click + inharmonic brass bell resonance
+            // Signature Brass Vault Latch Foley with Sidechain Ambient Ducking (+12 dB clear above bed)
             const playLatchChime = () => {
-                if (!STATE.audioEnabled || !ctx || !mixBus) return;
+                if (!STATE.audioEnabled || !ctx || !foleyBus || !ambientDuckBus) return;
                 const now = ctx.currentTime;
 
-                // 1. Heavy physical lid thud (118Hz -> 44Hz)
+                // 0. Smooth Sidechain Ducking: hush ambient bed (-9 dB) so the brass vault speaks clearly
+                ambientDuckBus.gain.cancelScheduledValues(now);
+                ambientDuckBus.gain.setValueAtTime(ambientDuckBus.gain.value, now);
+                ambientDuckBus.gain.linearRampToValueAtTime(0.35, now + 0.05);
+                ambientDuckBus.gain.setValueAtTime(0.35, now + 0.55);
+                ambientDuckBus.gain.linearRampToValueAtTime(1.0, now + 2.4);
+
+                // 1. Heavy walnut & brass lid seal thud (122 Hz -> 46 Hz)
                 const thud = ctx.createOscillator();
                 const thudG = ctx.createGain();
                 thud.type = 'sine';
-                thud.frequency.setValueAtTime(118, now);
-                thud.frequency.exponentialRampToValueAtTime(44, now + 0.11);
-                thudG.gain.setValueAtTime(0.24, now);
-                thudG.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+                thud.frequency.setValueAtTime(122, now);
+                thud.frequency.exponentialRampToValueAtTime(46, now + 0.11);
+                thudG.gain.setValueAtTime(0.42, now);
+                thudG.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
                 thud.connect(thudG);
-                thudG.connect(mixBus);
+                thudG.connect(foleyBus);
                 thud.start(now);
-                thud.stop(now + 0.15);
+                thud.stop(now + 0.16);
 
-                // 2. Crisp mechanical brass clasp click (14ms filtered noise transient)
+                // 2. Crisp mechanical brass clasp double-click
                 if (cracklePool.length) {
-                    const clickSrc = ctx.createBufferSource();
-                    clickSrc.buffer = cracklePool[2];
-                    const clickBp = ctx.createBiquadFilter();
-                    clickBp.type = 'bandpass';
-                    clickBp.frequency.value = 3150;
-                    clickBp.Q.value = 3.2;
-                    const clickG = ctx.createGain();
-                    clickG.gain.setValueAtTime(0.22, now + 0.012);
-                    clickG.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
-                    clickSrc.connect(clickBp);
-                    clickBp.connect(clickG);
-                    clickG.connect(mixBus);
-                    clickG.connect(reverbSend);
-                    clickSrc.start(now + 0.012);
+                    [
+                        { offset: 0.010, freq: 2550, amp: 0.36 },
+                        { offset: 0.036, freq: 3850, amp: 0.24 }
+                    ].forEach((ck) => {
+                        const clickSrc = ctx.createBufferSource();
+                        clickSrc.buffer = cracklePool[2];
+                        const clickBp = ctx.createBiquadFilter();
+                        clickBp.type = 'bandpass';
+                        clickBp.frequency.value = ck.freq;
+                        clickBp.Q.value = 3.0;
+                        const clickG = ctx.createGain();
+                        clickG.gain.setValueAtTime(ck.amp, now + ck.offset);
+                        clickG.gain.exponentialRampToValueAtTime(0.0001, now + ck.offset + 0.036);
+                        clickSrc.connect(clickBp);
+                        clickBp.connect(clickG);
+                        clickG.connect(foleyBus);
+                        clickSrc.start(now + ck.offset);
+                    });
                 }
 
-                // 3. Milled brass resonant bell partials (fundamental D4 + inharmonic metallic overtones)
+                // 3. Luminous, velvety milled-brass singing bell (D4 fundamental + warm harmonic overtones)
                 const partials = [
-                    { mult: 1.0, amp: 0.13, dur: 2.1 },
-                    { mult: 2.0, amp: 0.045, dur: 1.35 },
-                    { mult: 2.756, amp: 0.038, dur: 0.85 },
-                    { mult: 5.404, amp: 0.018, dur: 0.42 }
+                    { mult: 1.0, amp: 0.36, dur: 2.5 },      // D4 (293.66 Hz) warm singing body
+                    { mult: 1.498, amp: 0.095, dur: 1.9 },   // A4 (440 Hz) subtle musical fifth
+                    { mult: 2.0, amp: 0.135, dur: 1.55 },    // D5 (587.33 Hz) clear bell octave
+                    { mult: 2.756, amp: 0.072, dur: 0.95 },  // Brass metallic partial
+                    { mult: 5.404, amp: 0.026, dur: 0.42 }   // Delicate top shimmer
                 ];
-                const baseFreq = 293.66; // D4
+                const baseFreq = 293.66;
                 partials.forEach((pt, idx) => {
                     const osc = ctx.createOscillator();
                     const g = ctx.createGain();
                     osc.type = 'sine';
-                    osc.frequency.setValueAtTime(baseFreq * pt.mult, now + 0.018);
-                    g.gain.setValueAtTime(0.0001, now + 0.018);
-                    g.gain.linearRampToValueAtTime(pt.amp, now + 0.028);
-                    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.028 + pt.dur);
-                    const pan = createPanner(ctx, (idx - 1.5) * 0.14);
+                    osc.frequency.setValueAtTime(baseFreq * pt.mult, now + 0.022);
+                    g.gain.setValueAtTime(0.0001, now + 0.022);
+                    g.gain.linearRampToValueAtTime(pt.amp, now + 0.034);
+                    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.034 + pt.dur);
+                    const pan = createPanner(ctx, (idx - 2) * 0.11);
                     osc.connect(g);
                     g.connect(pan);
-                    pan.connect(mixBus);
-                    pan.connect(reverbSend);
-                    osc.start(now + 0.018);
-                    osc.stop(now + 0.06 + pt.dur);
+                    pan.connect(foleyBus);
+                    osc.start(now + 0.022);
+                    osc.stop(now + 0.08 + pt.dur);
                 });
             };
 

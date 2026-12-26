@@ -342,13 +342,13 @@
         // Bar 5: Dry Wood Crackle Low & Pine Air (1.3-2.6 kHz)
         // Bar 6: Crisp Wood Snaps & Brass Bell Overtones (2.6-5.2 kHz)
         const BAND_RANGES = [
-            { start: 1, end: 2, gain: 1.05, transientWeight: 0.7 },
-            { start: 2, end: 5, gain: 1.15, transientWeight: 0.85 },
-            { start: 5, end: 8, gain: 1.25, transientWeight: 1.0 },
-            { start: 8, end: 14, gain: 1.45, transientWeight: 0.95 },
-            { start: 14, end: 28, gain: 1.85, transientWeight: 1.15 },
-            { start: 28, end: 56, gain: 2.45, transientWeight: 1.45 },
-            { start: 56, end: 112, gain: 3.1, transientWeight: 1.65 }
+            { start: 1, end: 2, gain: 1.45, transientWeight: 0.75 },
+            { start: 2, end: 5, gain: 1.55, transientWeight: 0.90 },
+            { start: 5, end: 8, gain: 1.65, transientWeight: 1.05 },
+            { start: 8, end: 14, gain: 1.85, transientWeight: 1.0 },
+            { start: 14, end: 28, gain: 2.35, transientWeight: 1.15 },
+            { start: 28, end: 56, gain: 3.1, transientWeight: 1.45 },
+            { start: 56, end: 112, gain: 3.9, transientWeight: 1.65 }
         ];
 
         // Natural bell-shaped center weighting for gentle organic wind motion
