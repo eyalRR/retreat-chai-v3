@@ -304,6 +304,13 @@
             transform: translate(-50%, 0);
         }
     </style>
+
+    <!-- Modular Feature Stylesheets -->
+    <link rel="stylesheet" href="assets/css/atmosphere.css">
+    <link rel="stylesheet" href="assets/css/vault.css">
+    <link rel="stylesheet" href="assets/css/hud.css">
+    <link rel="stylesheet" href="assets/css/journal-calc.css">
+    <link rel="stylesheet" href="assets/css/cards-form.css">
 </head>
 <body class="selection:bg-brass selection:text-obsidian pb-16 md:pb-0">
 
@@ -1021,11 +1028,13 @@
             audioEnabled: false,
             currentBpm: 114
         };
+        window.RETREAT_STATE = STATE;
 
         // ==================== 1. STUDIO PROCEDURAL AUDIO ENGINE (Web Audio API) ====================
         const AudioEngine = (() => {
             let ctx = null;
             let masterGain = null;
+            let analyser = null;
             let crackleTimer = null;
             let isInit = false;
 
@@ -1036,7 +1045,11 @@
                 ctx = new AudioCtx();
                 masterGain = ctx.createGain();
                 masterGain.gain.setValueAtTime(0.0001, ctx.currentTime);
-                masterGain.connect(ctx.destination);
+                analyser = ctx.createAnalyser();
+                analyser.fftSize = 256;
+                analyser.smoothingTimeConstant = 0.82;
+                masterGain.connect(analyser);
+                analyser.connect(ctx.destination);
 
                 // Layer 1: Warm Cinematic Ambient Pad (D2, A2, F#3) with slow breathing filter LFO (0.06 Hz)
                 const padFilter = ctx.createBiquadFilter();
@@ -1211,8 +1224,13 @@
                 osc.stop(now + 1.45);
             };
 
-            return { setEnabled, playLatchChime };
+            const getContext = () => ctx;
+            const getAnalyser = () => analyser;
+            const getMasterGain = () => masterGain;
+
+            return { setEnabled, playLatchChime, getContext, getAnalyser, getMasterGain };
         })();
+        window.RETREAT_AUDIO = AudioEngine;
 
         // ==================== 2. PERSISTENT 3D WEBGL ATMOSPHERE (Three.js) ====================
         function initWebGL() {
@@ -1730,8 +1748,19 @@
 
         // Start 3D WebGL Atmosphere cleanly after window load
         window.onload = function () {
-            initWebGL();
+            if (typeof window.RETREAT_INIT_WEBGL === 'function') {
+                window.RETREAT_INIT_WEBGL();
+            } else {
+                initWebGL();
+            }
         };
     </script>
+
+    <!-- Modular Feature Scripts -->
+    <script src="assets/js/atmosphere.js"></script>
+    <script src="assets/js/vault.js"></script>
+    <script src="assets/js/hud.js"></script>
+    <script src="assets/js/journal-calc.js"></script>
+    <script src="assets/js/cards-form.js"></script>
 </body>
 </html>
