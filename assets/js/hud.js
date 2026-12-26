@@ -332,19 +332,23 @@
             btn.prepend(eqWrap);
         }
 
-        // Frequency bin ranges tuned to Retreat Chai's procedural Web Audio engine
-        // (fftSize = 256 -> 128 bins; ~187.5 Hz/bin at 48 kHz)
-        // Bins 0-2: warm pad (73-185Hz), hearth thump (38-95Hz), brass latch chime (294Hz)
-        // Bins 2-9: swaying Carpathian mountain wind bandpass filters
-        // Bins 10-28: crisp dry wood crackles (2.2-4.2 kHz)
+        // Frequency bin ranges tuned to Retreat Chai's 1024-FFT Studio Web Audio engine
+        // (fftSize = 1024 -> 512 bins; ~46.875 Hz/bin at 48 kHz)
+        // Bar 0: Hearth sub-thump & D2 (47-94 Hz)
+        // Bar 1: Pad A2 & F#3 (94-234 Hz)
+        // Bar 2: Low Mountain Wind & Brass Chime D4 (234-375 Hz)
+        // Bar 3: Mid Mountain Wind Swell (375-656 Hz)
+        // Bar 4: High Wind & Warm Mid Embers (656-1312 Hz)
+        // Bar 5: Dry Wood Crackle Low & Pine Air (1.3-2.6 kHz)
+        // Bar 6: Crisp Wood Snaps & Brass Bell Overtones (2.6-5.2 kHz)
         const BAND_RANGES = [
-            { start: 0, end: 1, gain: 1.15, transientWeight: 0.7 },
-            { start: 1, end: 2, gain: 1.25, transientWeight: 0.9 },
-            { start: 2, end: 4, gain: 1.35, transientWeight: 1.0 },
-            { start: 4, end: 7, gain: 1.55, transientWeight: 0.95 },
-            { start: 7, end: 11, gain: 1.95, transientWeight: 1.15 },
-            { start: 11, end: 18, gain: 2.75, transientWeight: 1.45 },
-            { start: 18, end: 28, gain: 3.4, transientWeight: 1.6 }
+            { start: 1, end: 2, gain: 1.05, transientWeight: 0.7 },
+            { start: 2, end: 5, gain: 1.15, transientWeight: 0.85 },
+            { start: 5, end: 8, gain: 1.25, transientWeight: 1.0 },
+            { start: 8, end: 14, gain: 1.45, transientWeight: 0.95 },
+            { start: 14, end: 28, gain: 1.85, transientWeight: 1.15 },
+            { start: 28, end: 56, gain: 2.45, transientWeight: 1.45 },
+            { start: 56, end: 112, gain: 3.1, transientWeight: 1.65 }
         ];
 
         // Natural bell-shaped center weighting for gentle organic wind motion

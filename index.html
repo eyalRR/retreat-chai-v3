@@ -1040,162 +1040,386 @@
         };
         window.RETREAT_STATE = STATE;
 
-        // ==================== 1. STUDIO PROCEDURAL AUDIO ENGINE (Web Audio API) ====================
+        // ==================== 1. STUDIO PROCEDURAL AUDIO ENGINE (Stereo Web Audio API) ====================
         const AudioEngine = (() => {
             let ctx = null;
             let masterGain = null;
+            let masterLimiter = null;
             let analyser = null;
-            let crackleTimer = null;
+            let mixBus = null;
+            let reverbSend = null;
+            let padFilter = null;
+            let windGain = null;
+            let hearthGain = null;
+            let digitalHumGain = null;
+            let cracklePool = [];
+            let schedulerTimer = null;
+            let nextCrackleTime = 0;
+            let narrativeRaf = null;
             let isInit = false;
+
+            // Build a 2.4s procedural stereo Convolution Reverb IR (warm timber cabin / mountain valley)
+            const createReverbIR = (audioCtx, duration = 2.4, decay = 2.9) => {
+                const sr = audioCtx.sampleRate;
+                const length = Math.floor(sr * duration);
+                const preDelay = Math.floor(sr * 0.018);
+                const ir = audioCtx.createBuffer(2, length, sr);
+                for (let ch = 0; ch < 2; ch++) {
+                    const data = ir.getChannelData(ch);
+                    let lp = 0;
+                    for (let i = 0; i < length; i++) {
+                        if (i < preDelay) {
+                            data[i] = 0;
+                            continue;
+                        }
+                        const t = (i - preDelay) / (length - preDelay);
+                        const env = Math.pow(1 - t, decay);
+                        // Progressive HF damping so tail feels like wood & pine air, not bright static
+                        const damp = 0.16 + 0.55 * (1 - t);
+                        const white = Math.random() * 2 - 1;
+                        lp = lp + damp * (white - lp);
+                        data[i] = lp * env * 0.65;
+                    }
+                }
+                return ir;
+            };
+
+            // Build a 14s seamless stereo uncorrelated Paul Kellet Pink Noise buffer (zero loop seam)
+            const createStereoPinkBuffer = (audioCtx, seconds = 14) => {
+                const sr = audioCtx.sampleRate;
+                const len = Math.floor(sr * seconds);
+                const xfade = Math.floor(sr * 0.85);
+                const buf = audioCtx.createBuffer(2, len, sr);
+
+                for (let ch = 0; ch < 2; ch++) {
+                    const raw = new Float32Array(len + xfade);
+                    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+                    for (let i = 0; i < raw.length; i++) {
+                        const white = Math.random() * 2 - 1;
+                        b0 = 0.99886 * b0 + white * 0.0555179;
+                        b1 = 0.99332 * b1 + white * 0.0750759;
+                        b2 = 0.96900 * b2 + white * 0.1538520;
+                        b3 = 0.86650 * b3 + white * 0.3104856;
+                        b4 = 0.55000 * b4 + white * 0.5329522;
+                        b5 = -0.7616 * b5 - white * 0.0168980;
+                        raw[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.042;
+                        b6 = white * 0.115926;
+                    }
+                    const out = buf.getChannelData(ch);
+                    for (let i = 0; i < len; i++) {
+                        if (i < xfade) {
+                            const w = i / xfade;
+                            const fadeIn = Math.sin(w * Math.PI * 0.5);
+                            const fadeOut = Math.cos(w * Math.PI * 0.5);
+                            out[i] = raw[i] * fadeIn + raw[len + i] * fadeOut;
+                        } else {
+                            out[i] = raw[i];
+                        }
+                    }
+                }
+                return buf;
+            };
+
+            // Pre-allocate 10 dry wood crackle buffers to eliminate per-crackle GC churn
+            const createCracklePool = (audioCtx) => {
+                const pool = [];
+                for (let k = 0; k < 10; k++) {
+                    const dur = 0.008 + (k / 10) * 0.016;
+                    const len = Math.max(64, Math.floor(audioCtx.sampleRate * dur));
+                    const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+                    const ch = buf.getChannelData(0);
+                    const decayFactor = 0.18 + (k % 3) * 0.08;
+                    for (let i = 0; i < len; i++) {
+                        ch[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * decayFactor));
+                    }
+                    pool.push(buf);
+                }
+                return pool;
+            };
+
+            const createPanner = (audioCtx, panVal) => {
+                if (typeof audioCtx.createStereoPanner === 'function') {
+                    const p = audioCtx.createStereoPanner();
+                    p.pan.value = panVal;
+                    return p;
+                }
+                return audioCtx.createGain();
+            };
 
             const init = () => {
                 if (isInit) return;
                 const AudioCtx = window.AudioContext || window.webkitAudioContext;
                 if (!AudioCtx) return;
                 ctx = new AudioCtx();
+
+                // Master Bus: mixBus -> dry + convolution reverb -> DynamicsCompressor Limiter -> masterGain -> 1024-FFT Analyser -> destination
+                mixBus = ctx.createGain();
+                mixBus.gain.value = 1.0;
+
+                const dryBus = ctx.createGain();
+                dryBus.gain.value = 0.92;
+
+                reverbSend = ctx.createGain();
+                reverbSend.gain.value = 0.36;
+
+                const convolver = ctx.createConvolver();
+                convolver.buffer = createReverbIR(ctx, 2.4, 2.9);
+
+                masterLimiter = ctx.createDynamicsCompressor();
+                masterLimiter.threshold.value = -14;
+                masterLimiter.knee.value = 18;
+                masterLimiter.ratio.value = 6;
+                masterLimiter.attack.value = 0.004;
+                masterLimiter.release.value = 0.18;
+
                 masterGain = ctx.createGain();
                 masterGain.gain.setValueAtTime(0.0001, ctx.currentTime);
+
                 analyser = ctx.createAnalyser();
-                analyser.fftSize = 256;
-                analyser.smoothingTimeConstant = 0.82;
+                analyser.fftSize = 1024;
+                analyser.smoothingTimeConstant = 0.8;
+
+                mixBus.connect(dryBus);
+                dryBus.connect(masterLimiter);
+                reverbSend.connect(convolver);
+                convolver.connect(masterLimiter);
+                masterLimiter.connect(masterGain);
                 masterGain.connect(analyser);
                 analyser.connect(ctx.destination);
 
-                // Layer 1: Warm Cinematic Ambient Pad (D2, A2, F#3) with slow breathing filter LFO (0.06 Hz)
-                const padFilter = ctx.createBiquadFilter();
+                // Layer 1: Wide Stereo Cinematic Ambient Pad (D2, A2, F#3, D4 shimmer)
+                padFilter = ctx.createBiquadFilter();
                 padFilter.type = 'lowpass';
-                padFilter.frequency.value = 340;
-                padFilter.Q.value = 1.2;
+                padFilter.frequency.value = 330;
+                padFilter.Q.value = 1.15;
 
                 const padLfo = ctx.createOscillator();
                 const padLfoGain = ctx.createGain();
-                padLfo.frequency.value = 0.06;
-                padLfoGain.gain.value = 130;
+                padLfo.frequency.value = 0.055;
+                padLfoGain.gain.value = 125;
                 padLfo.connect(padLfoGain);
                 padLfoGain.connect(padFilter.frequency);
                 padLfo.start();
 
                 const padGain = ctx.createGain();
-                padGain.gain.value = 0.09;
+                padGain.gain.value = 0.095;
                 padFilter.connect(padGain);
-                padGain.connect(masterGain);
+                padGain.connect(mixBus);
+                padGain.connect(reverbSend);
 
-                const notes = [73.42, 110.0, 185.0]; // D2, A2, F#3
-                notes.forEach((freq, i) => {
+                const padVoices = [
+                    { freq: 73.42, type: 'triangle', detune: -4.5, pan: -0.32, gain: 1.0 },  // D2
+                    { freq: 110.0, type: 'triangle', detune: 3.5, pan: 0.32, gain: 0.85 },   // A2
+                    { freq: 185.0, type: 'sine', detune: -3.0, pan: -0.18, gain: 0.65 },     // F#3
+                    { freq: 293.66, type: 'sine', detune: 5.0, pan: 0.22, gain: 0.22 }       // D4 subtle shimmer
+                ];
+                padVoices.forEach((v) => {
                     const osc = ctx.createOscillator();
-                    osc.type = i === 2 ? 'sine' : 'triangle';
-                    osc.frequency.value = freq;
-                    osc.detune.value = (i - 1) * 4.5;
-                    osc.connect(padFilter);
+                    osc.type = v.type;
+                    osc.frequency.value = v.freq;
+                    osc.detune.value = v.detune;
+                    const vg = ctx.createGain();
+                    vg.gain.value = v.gain;
+                    const pan = createPanner(ctx, v.pan);
+                    osc.connect(vg);
+                    vg.connect(pan);
+                    pan.connect(padFilter);
                     osc.start();
                 });
 
-                // Layer 2: Realistic Swaying Mountain Wind (Paul Kellet Pink Noise + 2 drifting bandpass filters)
-                const bufferSize = ctx.sampleRate * 3;
-                const pinkBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-                const data = pinkBuffer.getChannelData(0);
-                let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
-                for (let i = 0; i < bufferSize; i++) {
-                    const white = Math.random() * 2 - 1;
-                    b0 = 0.99886 * b0 + white * 0.0555179;
-                    b1 = 0.99332 * b1 + white * 0.0750759;
-                    b2 = 0.96900 * b2 + white * 0.1538520;
-                    b3 = 0.86650 * b3 + white * 0.3104856;
-                    b4 = 0.55000 * b4 + white * 0.5329522;
-                    b5 = -0.7616 * b5 - white * 0.0168980;
-                    data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.04;
-                    b6 = white * 0.115926;
-                }
-
+                // Layer 2: True Stereo Seamless Mountain Wind (14s uncorrelated L/R Pink Noise + dual drifting filters)
+                const stereoPink = createStereoPinkBuffer(ctx, 14);
                 const windSrc = ctx.createBufferSource();
-                windSrc.buffer = pinkBuffer;
+                windSrc.buffer = stereoPink;
                 windSrc.loop = true;
 
-                const bp1 = ctx.createBiquadFilter();
-                bp1.type = 'bandpass';
-                bp1.frequency.value = 320;
-                bp1.Q.value = 2.4;
+                const splitter = ctx.createChannelSplitter(2);
+                windSrc.connect(splitter);
 
-                const bp2 = ctx.createBiquadFilter();
-                bp2.type = 'bandpass';
-                bp2.frequency.value = 460;
-                bp2.Q.value = 2.8;
+                const bpL = ctx.createBiquadFilter();
+                bpL.type = 'bandpass';
+                bpL.frequency.value = 290;
+                bpL.Q.value = 2.2;
 
-                const windLfo1 = ctx.createOscillator();
-                const windLfo1G = ctx.createGain();
-                windLfo1.frequency.value = 0.09;
-                windLfo1G.gain.value = 110;
-                windLfo1.connect(windLfo1G);
-                windLfo1G.connect(bp1.frequency);
-                windLfo1.start();
+                const bpR = ctx.createBiquadFilter();
+                bpR.type = 'bandpass';
+                bpR.frequency.value = 430;
+                bpR.Q.value = 2.6;
 
-                const windLfo2 = ctx.createOscillator();
-                const windLfo2G = ctx.createGain();
-                windLfo2.frequency.value = 0.055;
-                windLfo2G.gain.value = 140;
-                windLfo2.connect(windLfo2G);
-                windLfo2G.connect(bp2.frequency);
-                windLfo2.start();
+                const pineAir = ctx.createBiquadFilter();
+                pineAir.type = 'bandpass';
+                pineAir.frequency.value = 1750;
+                pineAir.Q.value = 1.4;
+                const pineAirGain = ctx.createGain();
+                pineAirGain.gain.value = 0.08;
 
-                const windGain = ctx.createGain();
+                const windLfoL = ctx.createOscillator();
+                const windLfoLG = ctx.createGain();
+                windLfoL.frequency.value = 0.075;
+                windLfoLG.gain.value = 115;
+                windLfoL.connect(windLfoLG);
+                windLfoLG.connect(bpL.frequency);
+                windLfoL.start();
+
+                const windLfoR = ctx.createOscillator();
+                const windLfoRG = ctx.createGain();
+                windLfoR.frequency.value = 0.052;
+                windLfoRG.gain.value = 145;
+                windLfoR.connect(windLfoRG);
+                windLfoRG.connect(bpR.frequency);
+                windLfoR.start();
+
+                const panL = createPanner(ctx, -0.62);
+                const panR = createPanner(ctx, 0.62);
+
+                windGain = ctx.createGain();
                 windGain.gain.value = 0.28;
 
-                windSrc.connect(bp1);
-                windSrc.connect(bp2);
-                bp1.connect(windGain);
-                bp2.connect(windGain);
-                windGain.connect(masterGain);
+                splitter.connect(bpL, 0);
+                splitter.connect(bpR, 1);
+                splitter.connect(pineAir, 0);
+                bpL.connect(panL);
+                bpR.connect(panR);
+                panL.connect(windGain);
+                panR.connect(windGain);
+                pineAir.connect(pineAirGain);
+                pineAirGain.connect(windGain);
+
+                windGain.connect(mixBus);
+                const windRev = ctx.createGain();
+                windRev.gain.value = 0.35;
+                windGain.connect(windRev);
+                windRev.connect(reverbSend);
                 windSrc.start();
+
+                // Layer 3: Spatialized Hearth Bus + Pre-Allocated Crackle Pool
+                hearthGain = ctx.createGain();
+                hearthGain.gain.value = 0.85;
+                hearthGain.connect(mixBus);
+                const hearthRev = ctx.createGain();
+                hearthRev.gain.value = 0.22;
+                hearthGain.connect(hearthRev);
+                hearthRev.connect(reverbSend);
+                cracklePool = createCracklePool(ctx);
+
+                // Layer 4: Subtle Narrative Digital Overload Hum (only softly present in #act-problem when unlocked)
+                digitalHumGain = ctx.createGain();
+                digitalHumGain.gain.value = 0.0001;
+                const humFilter = ctx.createBiquadFilter();
+                humFilter.type = 'bandpass';
+                humFilter.frequency.value = 240;
+                humFilter.Q.value = 3.2;
+
+                const humOsc1 = ctx.createOscillator();
+                humOsc1.type = 'sawtooth';
+                humOsc1.frequency.value = 120;
+                const humOsc2 = ctx.createOscillator();
+                humOsc2.type = 'sine';
+                humOsc2.frequency.value = 1840;
+                const humOsc2G = ctx.createGain();
+                humOsc2G.gain.value = 0.08;
+
+                humOsc1.connect(humFilter);
+                humOsc2.connect(humOsc2G);
+                humOsc2G.connect(humFilter);
+                humFilter.connect(digitalHumGain);
+                digitalHumGain.connect(mixBus);
+                humOsc1.start();
+                humOsc2.start();
 
                 isInit = true;
             };
 
-            // Layer 3: Organic Sparse Dry Wood Crackle + Occasional Deep Hearth Thump
-            const scheduleCrackle = () => {
-                if (!STATE.audioEnabled || !ctx) return;
-                const delay = 140 + Math.random() * 680;
-                crackleTimer = setTimeout(() => {
+            // Precise Web Audio lookahead scheduler for spatialized fire crackles + hearth thumps
+            const scheduleFireGrain = (atTime) => {
+                if (!ctx || !hearthGain || !cracklePool.length) return;
+                const buf = cracklePool[Math.floor(Math.random() * cracklePool.length)];
+                const src = ctx.createBufferSource();
+                src.buffer = buf;
+
+                const bp = ctx.createBiquadFilter();
+                bp.type = 'bandpass';
+                // Mix bright dry snaps and warmer mid-ember pops
+                const isBright = Math.random() > 0.32;
+                bp.frequency.value = isBright
+                    ? 2300 + Math.random() * 2400
+                    : 750 + Math.random() * 650;
+                bp.Q.value = isBright ? 4.2 : 2.6;
+
+                const g = ctx.createGain();
+                const peak = (isBright ? 0.055 : 0.07) + Math.random() * 0.075;
+                g.gain.setValueAtTime(peak, atTime);
+                g.gain.exponentialRampToValueAtTime(0.0001, atTime + buf.duration);
+
+                const pan = createPanner(ctx, 0.36 + (Math.random() - 0.5) * 0.28);
+                src.connect(bp);
+                bp.connect(g);
+                g.connect(pan);
+                pan.connect(hearthGain);
+                src.start(atTime);
+
+                // Occasional deep warm hearth thump
+                if (Math.random() < 0.14) {
+                    const thump = ctx.createOscillator();
+                    const tg = ctx.createGain();
+                    thump.type = 'sine';
+                    thump.frequency.setValueAtTime(92, atTime);
+                    thump.frequency.exponentialRampToValueAtTime(36, atTime + 0.15);
+                    tg.gain.setValueAtTime(0.085, atTime);
+                    tg.gain.exponentialRampToValueAtTime(0.0001, atTime + 0.18);
+                    const tPan = createPanner(ctx, 0.25);
+                    thump.connect(tg);
+                    tg.connect(tPan);
+                    tPan.connect(hearthGain);
+                    thump.start(atTime);
+                    thump.stop(atTime + 0.19);
+                }
+            };
+
+            const startScheduler = () => {
+                if (schedulerTimer) clearInterval(schedulerTimer);
+                if (!ctx) return;
+                nextCrackleTime = ctx.currentTime + 0.12;
+                schedulerTimer = setInterval(() => {
                     if (!STATE.audioEnabled || !ctx) return;
-                    const now = ctx.currentTime;
-                    const dur = 0.009 + Math.random() * 0.014;
-                    const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
-                    const ch = buf.getChannelData(0);
-                    for (let i = 0; i < ch.length; i++) {
-                        ch[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ch.length * 0.25));
+                    const lookahead = ctx.currentTime + 0.25;
+                    while (nextCrackleTime < lookahead) {
+                        scheduleFireGrain(nextCrackleTime);
+                        // Slightly livelier fire deeper down the page or when vault is locked
+                        const pace = STATE.isBoxLocked || STATE.scrollProgress > 0.55 ? 0.85 : 1.05;
+                        nextCrackleTime += (0.14 + Math.random() * 0.62) * pace;
                     }
-                    const src = ctx.createBufferSource();
-                    src.buffer = buf;
+                }, 110);
+            };
 
-                    const hp = ctx.createBiquadFilter();
-                    hp.type = 'bandpass';
-                    hp.frequency.value = 2200 + Math.random() * 2000;
-                    hp.Q.value = 4.5;
+            // Continuous narrative modulation loop synced to scrollProgress & isBoxLocked
+            const updateNarrativeMix = () => {
+                if (!STATE.audioEnabled || !ctx) {
+                    narrativeRaf = null;
+                    return;
+                }
+                const now = ctx.currentTime;
+                const p = STATE.scrollProgress || 0;
+                const locked = Boolean(STATE.isBoxLocked);
+                const inProblem = p > 0.08 && p < 0.38 && !locked;
 
-                    const g = ctx.createGain();
-                    g.gain.setValueAtTime(0.06 + Math.random() * 0.08, now);
-                    g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+                // Digital overload hum gently fades in only during #act-problem when unlocked
+                const targetHum = inProblem ? 0.022 : 0.0001;
+                digitalHumGain.gain.setTargetAtTime(targetHum, now, 0.35);
 
-                    src.connect(hp);
-                    hp.connect(g);
-                    g.connect(masterGain);
-                    src.start(now);
+                // Hearth warmth grows deeper in the page & once the vault locks
+                const targetHearth = locked ? 1.08 : 0.72 + Math.min(1, p * 1.15) * 0.42;
+                hearthGain.gain.setTargetAtTime(targetHearth, now, 0.4);
 
-                    // Occasional deep warm hearth thump
-                    if (Math.random() < 0.14) {
-                        const thump = ctx.createOscillator();
-                        const tg = ctx.createGain();
-                        thump.type = 'sine';
-                        thump.frequency.setValueAtTime(95, now);
-                        thump.frequency.exponentialRampToValueAtTime(38, now + 0.14);
-                        tg.gain.setValueAtTime(0.08, now);
-                        tg.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
-                        thump.connect(tg);
-                        tg.connect(masterGain);
-                        thump.start(now);
-                        thump.stop(now + 0.17);
-                    }
-                    scheduleCrackle();
-                }, delay);
+                // Pad opens slightly warmer in deep Carpathians stillness
+                const targetPadCutoff = locked ? 420 : 290 + p * 130;
+                padFilter.frequency.setTargetAtTime(targetPadCutoff, now, 0.6);
+
+                // Mountain wind breathes wider at top/mountains and settles gently near campfire
+                const targetWind = locked ? 0.24 : 0.31 - p * 0.07;
+                windGain.gain.setTargetAtTime(targetWind, now, 0.5);
+
+                narrativeRaf = requestAnimationFrame(updateNarrativeMix);
             };
 
             const setEnabled = (on) => {
@@ -1207,31 +1431,85 @@
                         if (ctx.state === 'suspended') ctx.resume();
                         masterGain.gain.cancelScheduledValues(ctx.currentTime);
                         masterGain.gain.setValueAtTime(Math.max(0.0001, masterGain.gain.value), ctx.currentTime);
-                        masterGain.gain.exponentialRampToValueAtTime(0.55, ctx.currentTime + 1.2);
-                        scheduleCrackle();
+                        masterGain.gain.exponentialRampToValueAtTime(0.62, ctx.currentTime + 1.2);
+                        startScheduler();
+                        if (!narrativeRaf) narrativeRaf = requestAnimationFrame(updateNarrativeMix);
                     } else if (ctx && masterGain) {
-                        clearTimeout(crackleTimer);
+                        if (schedulerTimer) {
+                            clearInterval(schedulerTimer);
+                            schedulerTimer = null;
+                        }
+                        if (narrativeRaf) {
+                            cancelAnimationFrame(narrativeRaf);
+                            narrativeRaf = null;
+                        }
                         masterGain.gain.cancelScheduledValues(ctx.currentTime);
                         masterGain.gain.setValueAtTime(Math.max(0.0001, masterGain.gain.value), ctx.currentTime);
-                        masterGain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 1.2);
+                        masterGain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 1.1);
                     }
                 } catch (e) {}
             };
 
+            // Rich multi-layered Brass Vault Foley: mechanical wooden/brass thud + clasp click + inharmonic brass bell resonance
             const playLatchChime = () => {
-                if (!STATE.audioEnabled || !ctx || !masterGain) return;
+                if (!STATE.audioEnabled || !ctx || !mixBus) return;
                 const now = ctx.currentTime;
-                // Warm brass chime + soft wooden latch
-                const osc = ctx.createOscillator();
-                const g = ctx.createGain();
-                osc.type = 'sine';
-                osc.frequency.setValueAtTime(293.66, now); // D4
-                g.gain.setValueAtTime(0.14, now);
-                g.gain.exponentialRampToValueAtTime(0.0001, now + 1.4);
-                osc.connect(g);
-                g.connect(masterGain);
-                osc.start(now);
-                osc.stop(now + 1.45);
+
+                // 1. Heavy physical lid thud (118Hz -> 44Hz)
+                const thud = ctx.createOscillator();
+                const thudG = ctx.createGain();
+                thud.type = 'sine';
+                thud.frequency.setValueAtTime(118, now);
+                thud.frequency.exponentialRampToValueAtTime(44, now + 0.11);
+                thudG.gain.setValueAtTime(0.24, now);
+                thudG.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+                thud.connect(thudG);
+                thudG.connect(mixBus);
+                thud.start(now);
+                thud.stop(now + 0.15);
+
+                // 2. Crisp mechanical brass clasp click (14ms filtered noise transient)
+                if (cracklePool.length) {
+                    const clickSrc = ctx.createBufferSource();
+                    clickSrc.buffer = cracklePool[2];
+                    const clickBp = ctx.createBiquadFilter();
+                    clickBp.type = 'bandpass';
+                    clickBp.frequency.value = 3150;
+                    clickBp.Q.value = 3.2;
+                    const clickG = ctx.createGain();
+                    clickG.gain.setValueAtTime(0.22, now + 0.012);
+                    clickG.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
+                    clickSrc.connect(clickBp);
+                    clickBp.connect(clickG);
+                    clickG.connect(mixBus);
+                    clickG.connect(reverbSend);
+                    clickSrc.start(now + 0.012);
+                }
+
+                // 3. Milled brass resonant bell partials (fundamental D4 + inharmonic metallic overtones)
+                const partials = [
+                    { mult: 1.0, amp: 0.13, dur: 2.1 },
+                    { mult: 2.0, amp: 0.045, dur: 1.35 },
+                    { mult: 2.756, amp: 0.038, dur: 0.85 },
+                    { mult: 5.404, amp: 0.018, dur: 0.42 }
+                ];
+                const baseFreq = 293.66; // D4
+                partials.forEach((pt, idx) => {
+                    const osc = ctx.createOscillator();
+                    const g = ctx.createGain();
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(baseFreq * pt.mult, now + 0.018);
+                    g.gain.setValueAtTime(0.0001, now + 0.018);
+                    g.gain.linearRampToValueAtTime(pt.amp, now + 0.028);
+                    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.028 + pt.dur);
+                    const pan = createPanner(ctx, (idx - 1.5) * 0.14);
+                    osc.connect(g);
+                    g.connect(pan);
+                    pan.connect(mixBus);
+                    pan.connect(reverbSend);
+                    osc.start(now + 0.018);
+                    osc.stop(now + 0.06 + pt.dur);
+                });
             };
 
             const getContext = () => ctx;
