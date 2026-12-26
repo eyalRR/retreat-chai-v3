@@ -1,1 +1,579 @@
-/* Retreat Chai v3 — Editorial Journal & Sabbatical Calculator styles (branch: feat/editorial-journal-calc) */
+/* ==========================================================================
+   Retreat Chai v3 — Editorial Journal & Sabbatical Calculator
+   Branch: feat/editorial-journal-calc
+   Upgrades #4 (RTL Brass Slider + Rolling Numbers) & #5 (4-Week Editorial Journal)
+   ========================================================================== */
+
+/* ==========================================================================
+   UPGRADE #4 — SABBATICAL CALCULATOR (RTL BRASS SLIDER & ANIMATED NUMBERS)
+   ========================================================================== */
+
+#act-sabbatical .calc-slider-shell {
+    position: relative;
+    padding-top: 10px;
+    padding-bottom: 4px;
+    direction: rtl;
+}
+
+/* Soft ambient glow rail beneath the filled portion of the slider */
+#act-sabbatical .calc-slider-glow {
+    position: absolute;
+    top: 18px;
+    right: 0;
+    height: 10px;
+    width: calc(12px + (100% - 24px) * var(--fill-ratio, 0));
+    border-radius: 999px;
+    background: linear-gradient(
+        to left,
+        rgba(200, 162, 90, 0.28) 0%,
+        rgba(224, 190, 124, 0.42) 70%,
+        rgba(217, 119, 54, 0.5) 100%
+    );
+    filter: blur(8px);
+    opacity: calc(0.15 + var(--fill-ratio, 0) * 0.85);
+    pointer-events: none;
+    transition: opacity 220ms ease;
+    will-change: width, opacity;
+}
+
+/* Override & upgrade the base brass-range slider with RTL-aligned brass track */
+#act-sabbatical input[type="range"]#calc-slider.brass-range {
+    position: relative;
+    z-index: 2;
+    direction: rtl;
+    width: 100%;
+    height: 6px;
+    border-radius: 999px;
+    cursor: pointer;
+    outline: none;
+    background: linear-gradient(
+        to left,
+        #8C6E34 0%,
+        #C8A25A calc(var(--fill-pct, 0%) * 0.75),
+        #E6C687 calc(12px + (100% - 24px) * var(--fill-ratio, 0)),
+        rgba(200, 162, 90, 0.2) calc(12px + (100% - 24px) * var(--fill-ratio, 0)),
+        rgba(200, 162, 90, 0.14) 100%
+    );
+    box-shadow:
+        inset 0 1px 2px rgba(0, 0, 0, 0.65),
+        0 1px 0 rgba(239, 236, 227, 0.06);
+    transition: box-shadow 260ms ease;
+}
+
+#act-sabbatical input[type="range"]#calc-slider.brass-range:hover {
+    box-shadow:
+        inset 0 1px 2px rgba(0, 0, 0, 0.65),
+        0 0 18px rgba(200, 162, 90, 0.2);
+}
+
+#act-sabbatical input[type="range"]#calc-slider.brass-range:focus-visible {
+    box-shadow:
+        inset 0 1px 2px rgba(0, 0, 0, 0.65),
+        0 0 0 3px rgba(200, 162, 90, 0.35);
+}
+
+/* WebKit / Blink Thumb */
+#act-sabbatical input[type="range"]#calc-slider.brass-range::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 30%, #F5DC9F 0%, #C8A25A 56%, #85662E 100%);
+    border: 3px solid #0B110E;
+    cursor: grab;
+    box-shadow:
+        0 0 0 1px rgba(224, 190, 124, 0.65),
+        0 0 20px rgba(200, 162, 90, 0.55),
+        0 4px 12px rgba(0, 0, 0, 0.7);
+    transition:
+        transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#act-sabbatical input[type="range"]#calc-slider.brass-range:hover::-webkit-slider-thumb {
+    transform: scale(1.12);
+    box-shadow:
+        0 0 0 4px rgba(200, 162, 90, 0.22),
+        0 0 0 1px rgba(242, 215, 155, 0.85),
+        0 0 28px rgba(224, 190, 124, 0.75),
+        0 6px 16px rgba(0, 0, 0, 0.75);
+}
+
+#act-sabbatical input[type="range"]#calc-slider.brass-range:active::-webkit-slider-thumb,
+#act-sabbatical input[type="range"]#calc-slider.brass-range.is-dragging::-webkit-slider-thumb {
+    cursor: grabbing;
+    transform: scale(1.18);
+    box-shadow:
+        0 0 0 7px rgba(217, 119, 54, 0.22),
+        0 0 0 1.5px rgba(245, 220, 159, 0.95),
+        0 0 34px rgba(217, 119, 54, 0.8),
+        0 6px 18px rgba(0, 0, 0, 0.8);
+}
+
+/* Firefox Track & Thumb */
+#act-sabbatical input[type="range"]#calc-slider.brass-range::-moz-range-track {
+    height: 6px;
+    border-radius: 999px;
+    background: rgba(200, 162, 90, 0.16);
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.65);
+}
+
+#act-sabbatical input[type="range"]#calc-slider.brass-range::-moz-range-progress {
+    height: 6px;
+    border-radius: 999px;
+    background: linear-gradient(to left, #8C6E34 0%, #C8A25A 65%, #E6C687 100%);
+}
+
+#act-sabbatical input[type="range"]#calc-slider.brass-range::-moz-range-thumb {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 30%, #F5DC9F 0%, #C8A25A 56%, #85662E 100%);
+    border: 3px solid #0B110E;
+    cursor: grab;
+    box-shadow:
+        0 0 0 1px rgba(224, 190, 124, 0.65),
+        0 0 20px rgba(200, 162, 90, 0.55),
+        0 4px 12px rgba(0, 0, 0, 0.7);
+    transition:
+        transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#act-sabbatical input[type="range"]#calc-slider.brass-range:hover::-moz-range-thumb {
+    transform: scale(1.12);
+    box-shadow:
+        0 0 0 4px rgba(200, 162, 90, 0.22),
+        0 0 28px rgba(224, 190, 124, 0.75);
+}
+
+#act-sabbatical input[type="range"]#calc-slider.brass-range:active::-moz-range-thumb {
+    cursor: grabbing;
+    transform: scale(1.18);
+    box-shadow:
+        0 0 0 7px rgba(217, 119, 54, 0.22),
+        0 0 34px rgba(217, 119, 54, 0.8);
+}
+
+/* Clickable RTL Tick Labels */
+#act-sabbatical .calc-ticks {
+    direction: rtl;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    margin-top: 12px;
+    user-select: none;
+}
+
+#act-sabbatical .calc-tick {
+    position: relative;
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 6px;
+    border-radius: 8px;
+    color: rgba(126, 145, 133, 0.68);
+    cursor: pointer;
+    transition:
+        color 240ms ease,
+        background-color 240ms ease,
+        transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+    outline: none;
+}
+
+#act-sabbatical .calc-tick::before {
+    content: '';
+    width: 1.5px;
+    height: 6px;
+    border-radius: 999px;
+    background: rgba(200, 162, 90, 0.28);
+    transition: height 220ms ease, background-color 220ms ease, box-shadow 220ms ease;
+}
+
+#act-sabbatical .calc-tick:first-child {
+    align-items: flex-start;
+    padding-right: 0;
+}
+
+#act-sabbatical .calc-tick:last-child {
+    align-items: flex-end;
+    padding-left: 0;
+}
+
+#act-sabbatical .calc-tick:hover {
+    color: #EFECE3;
+    background-color: rgba(200, 162, 90, 0.08);
+    transform: translateY(-1px);
+}
+
+#act-sabbatical .calc-tick:hover::before {
+    height: 8px;
+    background: #C8A25A;
+}
+
+#act-sabbatical .calc-tick:focus-visible {
+    box-shadow: 0 0 0 2px rgba(200, 162, 90, 0.55);
+}
+
+#act-sabbatical .calc-tick.is-reached {
+    color: rgba(239, 236, 227, 0.8);
+}
+
+#act-sabbatical .calc-tick.is-reached::before {
+    background: rgba(200, 162, 90, 0.68);
+}
+
+#act-sabbatical .calc-tick.is-active {
+    color: #E0BE7C;
+    font-weight: 500;
+}
+
+#act-sabbatical .calc-tick.is-active::before {
+    height: 9px;
+    background: #E0BE7C;
+    box-shadow: 0 0 10px rgba(224, 190, 124, 0.75);
+}
+
+#act-sabbatical .calc-tick-num {
+    direction: ltr;
+    unicode-bidi: isolate;
+}
+
+/* Rolling Numbers Visual Polish */
+#calc-budget-out,
+#out-short,
+#out-center,
+#out-exec,
+.price-target,
+.daily-target {
+    transition: text-shadow 260ms ease, color 260ms ease;
+}
+
+#calc-budget-out.is-rolling,
+#out-short.is-rolling,
+#out-center.is-rolling,
+#out-exec.is-rolling,
+.price-target.is-rolling,
+.daily-target.is-rolling {
+    text-shadow: 0 0 18px rgba(200, 162, 90, 0.45);
+}
+
+#calc-budget-out.is-nonzero {
+    color: #E0BE7C;
+}
+
+/* ==========================================================================
+   UPGRADE #5 — 4-WEEK EDITORIAL JOURNAL (VISUALS, CROSSFADE & INK REVEAL)
+   ========================================================================== */
+
+/* Week Tabs Bar + Gliding Brass Indicator */
+#act-mechanism [role="tablist"] {
+    position: relative;
+}
+
+#act-mechanism .mech-tab {
+    position: relative;
+    z-index: 1;
+    border-bottom-color: transparent !important;
+    cursor: pointer;
+    outline: none;
+    transition:
+        background-color 420ms cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 320ms ease;
+}
+
+#act-mechanism .mech-tab:hover {
+    opacity: 1 !important;
+    background-color: rgba(245, 242, 234, 0.55);
+}
+
+#act-mechanism .mech-tab:focus-visible {
+    box-shadow: inset 0 0 0 2px rgba(200, 162, 90, 0.65);
+}
+
+#act-mechanism .mech-tab.is-active {
+    background-color: #F5F2EA;
+    opacity: 1 !important;
+}
+
+#act-mechanism .mech-tab .mech-tab-week-label {
+    transition: color 300ms ease;
+}
+
+#act-mechanism .mech-tab.is-active span:first-child {
+    color: #B45D23;
+    font-weight: 500;
+}
+
+/* Gliding Brass Active Bar */
+#act-mechanism .mech-tab-indicator {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 3;
+    height: 3px;
+    border-radius: 999px;
+    pointer-events: none;
+    background: linear-gradient(90deg, #8C6E34 0%, #C8A25A 35%, #E0BE7C 65%, #D97736 100%);
+    box-shadow:
+        0 1px 10px rgba(200, 162, 90, 0.55),
+        0 0 4px rgba(217, 119, 54, 0.35);
+    transition:
+        transform 520ms cubic-bezier(0.22, 1, 0.36, 1),
+        width 520ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: transform, width;
+}
+
+/* Aligned Archival Ruled Paper Rhythm */
+#act-mechanism .aged-paper-rules {
+    --rule-step: 28px;
+    position: relative;
+    background-color: #F5F2EA;
+    background-image:
+        linear-gradient(
+            to bottom,
+            transparent calc(var(--rule-step) - 1px),
+            rgba(22, 24, 21, 0.068) calc(var(--rule-step) - 1px),
+            rgba(22, 24, 21, 0.068) var(--rule-step)
+        ),
+        radial-gradient(
+            ellipse at top right,
+            rgba(200, 162, 90, 0.07) 0%,
+            transparent 65%
+        );
+    background-size: 100% var(--rule-step), 100% 100%;
+    background-position: 0 26px, 0 0;
+}
+
+@media (min-width: 640px) {
+    #act-mechanism .aged-paper-rules {
+        --rule-step: 32px;
+        background-position: 0 18px, 0 0;
+    }
+
+    /* Delicate editorial RTL margin line */
+    #act-mechanism .aged-paper-rules::before {
+        content: '';
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        right: 26px;
+        width: 1px;
+        background: linear-gradient(
+            to bottom,
+            transparent 0%,
+            rgba(200, 162, 90, 0.24) 10%,
+            rgba(200, 162, 90, 0.24) 90%,
+            transparent 100%
+        );
+        pointer-events: none;
+    }
+}
+
+/* Lock editorial copy rhythm to the ruled lines */
+#act-mechanism #mech-body {
+    line-height: var(--rule-step, 32px);
+}
+
+/* Ink-Reveal Transitions for Journal Copy */
+#act-mechanism .ink-field {
+    transition:
+        opacity 380ms cubic-bezier(0.22, 1, 0.36, 1),
+        transform 460ms cubic-bezier(0.22, 1, 0.36, 1),
+        filter 360ms ease;
+    will-change: opacity, transform;
+}
+
+#act-mechanism .ink-field.ink-exiting {
+    opacity: 0;
+    transform: translateY(-6px);
+    filter: blur(1.2px);
+    transition-duration: 140ms;
+}
+
+#act-mechanism .ink-field.ink-entering {
+    opacity: 0;
+    transform: translateY(10px);
+    filter: blur(1.4px);
+    transition: none;
+}
+
+#act-mechanism .ink-field.ink-visible {
+    opacity: 1;
+    transform: translateY(0);
+    filter: blur(0);
+}
+
+/* Staggered points ink-reveal */
+#act-mechanism #mech-points > div {
+    transition:
+        opacity 420ms cubic-bezier(0.22, 1, 0.36, 1),
+        transform 480ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#act-mechanism #mech-points.ink-exiting > div {
+    opacity: 0;
+    transform: translateY(-5px);
+    transition-duration: 130ms;
+}
+
+#act-mechanism #mech-points.ink-entering > div {
+    opacity: 0;
+    transform: translateY(9px);
+    transition: none;
+}
+
+#act-mechanism #mech-points.ink-visible > div:nth-child(1) {
+    transition-delay: 140ms;
+}
+
+#act-mechanism #mech-points.ink-visible > div:nth-child(2) {
+    transition-delay: 205ms;
+}
+
+#act-mechanism #mech-points.ink-visible > div:nth-child(3) {
+    transition-delay: 270ms;
+}
+
+/* Per-Week Visual Stage with Editorial Clip-Path Crossfade */
+#act-mechanism .mech-visual-stage {
+    position: relative;
+    overflow: hidden;
+    background-color: #131614;
+}
+
+#act-mechanism .mech-visual-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    opacity: 0;
+    pointer-events: none;
+    overflow: hidden;
+    clip-path: inset(0 0 0 0);
+    transition:
+        opacity 680ms cubic-bezier(0.22, 1, 0.36, 1),
+        clip-path 780ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: opacity, clip-path;
+}
+
+/* Graceful atmospheric fallback gradients per week */
+#act-mechanism .mech-visual-layer[data-week-visual="1"] {
+    background:
+        radial-gradient(circle at 28% 22%, rgba(200, 162, 90, 0.22), transparent 55%),
+        linear-gradient(150deg, #0D1914 0%, #1C2E24 46%, #2C3D31 76%, #111613 100%);
+}
+
+#act-mechanism .mech-visual-layer[data-week-visual="2"] {
+    background:
+        radial-gradient(circle at 72% 28%, rgba(217, 119, 54, 0.24), transparent 56%),
+        linear-gradient(150deg, #1E1610 0%, #3A2718 46%, #5A3B23 76%, #16120F 100%);
+}
+
+#act-mechanism .mech-visual-layer[data-week-visual="3"] {
+    background:
+        radial-gradient(circle at 35% 70%, rgba(217, 119, 54, 0.28), transparent 55%),
+        linear-gradient(150deg, #161311 0%, #2C1E16 46%, #472917 76%, #110F0E 100%);
+}
+
+#act-mechanism .mech-visual-layer[data-week-visual="4"] {
+    background:
+        radial-gradient(circle at 68% 24%, rgba(224, 190, 124, 0.3), transparent 54%),
+        linear-gradient(150deg, #121A1D 0%, #25343A 44%, #685538 78%, #181A17 100%);
+}
+
+#act-mechanism .mech-visual-layer img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    transform: scale(1.1);
+    transition: transform 1100ms cubic-bezier(0.22, 1, 0.36, 1), opacity 500ms ease;
+    will-change: transform;
+}
+
+#act-mechanism .mech-visual-layer.is-leaving {
+    z-index: 1;
+    opacity: 1;
+    clip-path: inset(0 0 0 0);
+}
+
+#act-mechanism .mech-visual-layer.is-preparing-next {
+    z-index: 2;
+    opacity: 0.25;
+    clip-path: inset(0 0 0 100%);
+    transition: none;
+}
+
+#act-mechanism .mech-visual-layer.is-preparing-prev {
+    z-index: 2;
+    opacity: 0.25;
+    clip-path: inset(0 100% 0 0);
+    transition: none;
+}
+
+#act-mechanism .mech-visual-layer.is-active {
+    z-index: 2;
+    opacity: 1;
+    clip-path: inset(0 0 0 0);
+}
+
+#act-mechanism .mech-visual-layer.is-active img {
+    transform: scale(1.03);
+}
+
+/* Editorial Scrim & Folio Badge over Visual Stage */
+#act-mechanism .mech-visual-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    pointer-events: none;
+    background: linear-gradient(
+        to top,
+        rgba(11, 17, 14, 0.84) 0%,
+        rgba(11, 17, 14, 0.24) 45%,
+        rgba(11, 17, 14, 0.34) 100%
+    );
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 1.25rem 1.5rem;
+}
+
+#act-mechanism .mech-folio-badge {
+    align-self: flex-end;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: rgba(11, 17, 14, 0.62);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid rgba(200, 162, 90, 0.32);
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 10px;
+    letter-spacing: 0.1em;
+    color: #E0BE7C;
+    direction: ltr;
+}
+
+#act-mechanism .mech-folio-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #C8A25A;
+    box-shadow: 0 0 8px rgba(200, 162, 90, 0.8);
+}
+
+/* Respect Reduced Motion */
+@media (prefers-reduced-motion: reduce) {
+    #act-mechanism .mech-tab-indicator,
+    #act-mechanism .ink-field,
+    #act-mechanism #mech-points > div,
+    #act-mechanism .mech-visual-layer,
+    #act-mechanism .mech-visual-layer img,
+    #act-sabbatical .calc-tick {
+        transition: none !important;
+    }
+}
